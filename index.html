@@ -96,6 +96,13 @@ input,select,textarea{font:inherit;color:inherit}
 .handle{width:36px;height:40px;display:grid;place-items:center;color:#b4b9c5;font-size:1.2rem;cursor:grab;touch-action:none;flex:none}
 .sortable-ghost .card{opacity:.4}
 .add-row{display:flex;gap:8px;margin:14px 0 4px}
+.paste-bar{display:flex;align-items:center;gap:8px;margin:12px 0 4px;padding:10px 12px;border-radius:12px;background:#fff8e6;border:1px dashed #f0b429;font-size:.85rem}
+.paste-bar .pb-txt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#7a5a00}
+.paste-bar .btn{padding:8px 12px;font-size:.85rem;white-space:nowrap}
+.day-tools{display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;margin-top:8px}
+.bk-toggle{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:#f5f7fa;font-size:.9rem;cursor:pointer}
+.bk-toggle input{width:20px;height:20px;flex:none;accent-color:var(--accent)}
+.bk-toggle small{display:block;color:var(--sub);font-size:.78rem;margin-top:2px}
 .add-row .btn{flex:1;padding:13px}
 .day-empty{background:#fff;border:1.5px dashed #d5d9e2;border-radius:var(--radius);padding:22px;text-align:center;color:var(--sub);font-size:.88rem}
 .legend{display:flex;flex-wrap:wrap;gap:8px 14px;padding:12px 2px;font-size:.82rem;color:var(--sub)}
@@ -245,6 +252,7 @@ const CATS=[['sight','🏛️','관광'],['food','🍽️','맛집'],['cafe','�
 const MODES=[['line','직선'],['foot','도보'],['car','자동차']];
 const WEEK=['일','월','화','수','목','금','토'];
 
+const CLKEY='tripPlanner.clip.v1';
 const DKEY='tripPlanner.deleted.v1', GKEY='tripPlanner.github.v1', GCKEY='tripPlanner.ghcache.v1';
 const S={trips:[],deleted:[],trip:null,day:0,focus:null,pick:false,fitNext:true};
 let map,layer,routeCache={};
@@ -259,6 +267,7 @@ function load(){
   try{S.trips=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){S.trips=[]}
   try{routeCache=JSON.parse(localStorage.getItem(RKEY))||{}}catch(e){routeCache={}}
   try{S.deleted=JSON.parse(localStorage.getItem(DKEY))||[]}catch(e){S.deleted=[]}
+  try{S.clip=JSON.parse(localStorage.getItem(CLKEY))||[]}catch(e){S.clip=[]}
 }
 /* save(t): t = 바뀐 여행 (기본: 지금 열린 여행). 수정 시각을 기록하고 GitHub 저장을 예약 */
 function save(t=S.trip,{sync=true}={}){
@@ -462,8 +471,9 @@ function renderList(){
   html+=d.items.map((it,j)=>`<div class="item" data-id="${it.id}">${j>0?segHtml(segs[j-1],c,t.mode):''}${cardHtml(it,j,S.day,true)}</div>`).join('');
   html+=`</div>`;
   if(!d.items.length)html+=`<div class="day-empty">이 날의 일정이 비어 있어요.<br>장소를 검색하거나 지도에서 직접 선택해 추가하세요.</div>`;
+  if(S.clip&&S.clip.length)html+=`<div class="paste-bar"><span class="pb-txt">📋 복사한 장소 ${S.clip.length}곳 · ${esc(S.clip.map(x=>x.name).join(', '))}</span><button class="btn" data-act="paste">이 날에 붙여넣기</button><button class="icon-btn" data-act="clipClear" title="복사 취소" style="width:30px">✕</button></div>`;
   html+=`<div class="add-row"><button class="btn ghost" data-act="search">🔍 장소 검색</button><button class="btn gray" data-act="pick">🗺️ 지도에서 선택</button></div>`;
-  if(d.items.length>1)html+=`<div style="text-align:right;margin-top:8px"><button class="small-btn" data-act="sortTime">⏰ 시간순 정렬</button></div>`;
+  if(d.items.length)html+=`<div class="day-tools">${d.items.length>1?'<button class="small-btn" data-act="sortTime">⏰ 시간순 정렬</button>':''}<button class="small-btn" data-act="copyDay">📋 이 날 일정 전체 복사</button></div>`;
   w.innerHTML=html;
   const sl=$('#sortList');
   if(sl&&window.Sortable)Sortable.create(sl,{handle:'.handle',animation:150,draggable:'.item',
@@ -493,6 +503,9 @@ $('#listWrap').onclick=e=>{
   const act=a.dataset.act,card=e.target.closest('.card');
   if(act==='search')searchSheet();
   else if(act==='pick')startPick();
+  else if(act==='paste')pasteClip(S.day);
+  else if(act==='clipClear'){setClip([]);renderList();toast('복사를 취소했어요')}
+  else if(act==='copyDay')copySheet(S.trip.days[S.day].items,S.day);
   else if(act==='sortTime'){const d=S.trip.days[S.day];d.items.sort((x,y)=>(x.time||'99').localeCompare(y.time||'99'));save();renderTrip(false);toast('시간순으로 정렬했어요')}
   else if(card){
     const di=+card.dataset.day,it=S.trip.days[di].items.find(x=>x.id===card.dataset.id);
@@ -801,32 +814,60 @@ function searchSheet(){
   };
   $('#sRes').onclick=e=>{
     const el=e.target.closest('.result');if(!el)return;const r=results[+el.dataset.i];
-    const it={id:uid(),name:r.name,lat:r.lat,lng:r.lng,addr:(r.addr||'').replace(/ · 위키백과$/,''),cat:r.catHint||guessCat(r.type),time:'',memo:''};if(r.gid)it.gid=r.gid;if(r.osm)it.osm=r.osm;if(r.src==='wiki')it.wiki=r.name;
+    const it={id:uid(),name:r.name,lat:r.lat,lng:r.lng,addr:(r.addr||'').replace(/ · 위키백과$/,''),cat:r.catHint||guessCat(r.type),time:'',memo:''};if(r.type)it.otype=r.type;if(r.gid)it.gid=r.gid;if(r.osm)it.osm=r.osm;if(r.src==='wiki')it.wiki=r.name;
     S.trip.days[S.day].items.push(it);save();close();S.focus=it.id;S.fitNext=true;renderTrip(false);
-    toast(`'${r.name}' 추가됨`);
+    toast(bookingOfItem(it)?`'${r.name}' 추가됨 · 🎫 예약 체크리스트에도 올렸어요`:`'${r.name}' 추가됨`,2600);
   };
 }
 
 /* ================== 예약 체크리스트 ==================
    일정의 장소 중 예약이 필요해 보이는 곳(숙소, 기차·항공, 입장권이 필요한 명소, 메모에 '예약'·'티켓' 등)을
    자동으로 체크리스트에 올리고, 예약 날짜·시간·예약 번호를 기록. 데이터는 여행(trip.bookings)에 저장돼 GitHub에도 함께 저장됨 */
-const BOOK_KW=/(예약|티켓|입장권|투어|가이드|공연|플라멩코|쇼$|콘서트|뮤지컬|오페라|발레|경기|축구|미슐랭|코스\s?요리|파인\s?다이닝|오마카세|타블라오)/;
-const BOOK_SIGHT=/(대성당|성당|궁전|알카사르|알함브라|알람브라|박물관|미술관|사그라다|구엘|카사\s?(바트요|밀라)|라 ?페드레라|메스키타|전망대|타워|스타디움|캄프\s?누|아쿠아리움|동물원|테마파크|동굴|성$|성\s|루브르|바티칸|콜로세움|에펠|왕궁|수도원)/;
+const BOOK_KW=/(예약|티켓|입장권|투어|가이드|공연|플라멩코|쇼$|콘서트|뮤지컬|오페라|발레|경기|축구|미슐랭|코스\s?요리|파인\s?다이닝|오마카세|타블라오|tablao|flamenco|teatro|theat(er|re)|concert|opera|ópera|ballet|musical|tour\b|reserva|ticket|michelin|tasting\s?menu)/i;
+const BOOK_SIGHT=/(대성당|성당|궁전|알카사르|알함브라|알람브라|박물관|미술관|사그라다|구엘|카사\s?(바트요|밀라)|라 ?페드레라|메스키타|전망대|타워|스타디움|캄프\s?누|아쿠아리움|동물원|테마파크|동굴|성$|성\s|루브르|바티칸|콜로세움|에펠|왕궁|수도원|음악당)/;
+// 장소 검색으로 넣으면 이름이 현지어(스페인어·카탈루냐어·영어 등)로 들어오는 경우가 많아서 따로 확인
+const BOOK_SIGHT_LOCAL=/(museo|museu|museum|musée|galer[ií]a|gallery|catedral|cathedral|cathédrale|bas[ií]lica|sagrada|palacio|palau|palace|pala[cz]zo|alc[aá]zar|alhambra|alcazaba|castillo|castell|castle|château|monasterio|monestir|monastery|abbey|mezquita|torre|tower|estadio|estadi|stadium|camp\s?nou|bernab[eé]u|acuario|aquarium|zoo|parque\s?tem[aá]tico|theme\s?park|casa\s?(batll[oó]|mil[aà])|pedrera|g[uü]ell|cueva|cave|teleférico|telef[eè]ric|cable\s?car|mirador.*(torre|tower))/i;
+// 검색 결과의 장소 종류(OpenStreetMap)로도 판단
+const BOOK_OTYPE=/^(museum|gallery|castle|palace|theme_park|zoo|aquarium|theatre|cinema|stadium|cathedral|arts_centre|concert_hall|planetarium|water_park)$/;
+const BOOK_MOVE_LOCAL=/(tren|train|vuelo|flight|aeropuerto|aeroport|airport|estaci[oó]n|estaci[oó]|station|gare|renfe|avant|alvia|iryo|ouigo|alsa|ferry|vueling|iberia)/i;
 const BOOK_MOVE=/(기차|열차|렌페|renfe|ave|ouigo|이리오|iryo|고속|항공|비행|공항|버스|페리|렌터카|렌트카|렌트)/i;
 const NO_BOOK=/(예약\s*(불필요|필요\s*없|안\s*해도|x)|무료\s*입장)/i;
-const FREE_PLACE=/(광장|거리|시장|해변|다리|공원|골목|산책|해안)/;
+const FREE_PLACE=/(광장|거리|시장|해변|다리|공원|골목|산책|해안|plaza|pla[çc]a|calle|carrer|mercado|mercat|playa|platja|puente|pont|parque(?!\s?tem)|parc\b|park(?!\s?g)|rambla|paseo|passeig)/i;
 function infoTags(it){const c=infoCache[`${it.name}|${it.lat.toFixed(5)},${it.lng.toFixed(5)}`];return(c&&c.osm&&c.osm.tags)||{}}
+/* it.book: 장소 편집에서 직접 고른 값 (true=체크리스트에 올림, false=빼기, 없음=자동 판단) */
 function needsBooking(it){
+  if(it.book===false)return null;
+  const r=autoBooking(it);
+  if(it.book===true)return r||'예약 필요';
+  return r;
+}
+function autoBooking(it){
   const memo=it.memo||'',txt=it.name+' '+memo;
   if(NO_BOOK.test(memo))return null;
   if(it.cat==='stay')return'숙소';
-  if(it.cat==='move'&&BOOK_MOVE.test(txt))return'교통편';
+  if(it.cat==='move'&&(BOOK_MOVE.test(txt)||BOOK_MOVE_LOCAL.test(txt)))return'교통편';
   if(BOOK_KW.test(txt))return/공연|플라멩코|쇼$|콘서트|뮤지컬|오페라|발레|타블라오/.test(txt)?'공연 티켓':/투어|가이드/.test(txt)?'투어':it.cat==='food'?'식당 예약':'예약·티켓';
   const tg=infoTags(it);
   if(/^(yes|required|recommended)$/.test(tg.reservation||''))return'예약 권장';
   if(/(구엘\s?공원|알함브라|알람브라|사그라다|카사\s?바트요|카사\s?밀라|라\s?페드레라)/.test(it.name))return'입장권'; // 공원이라도 유료·시간 예약제
-  if(it.cat==='sight'&&!FREE_PLACE.test(it.name)&&(BOOK_SIGHT.test(it.name)||tg.fee==='yes'))return'입장권';
+  if(/(g[uü]ell|alhambra|sagrada|casa\s?(batll[oó]|mil[aà])|pedrera)/i.test(it.name))return'입장권';
+  if(it.cat==='sight'&&!FREE_PLACE.test(it.name)&&(BOOK_SIGHT.test(it.name)||BOOK_SIGHT_LOCAL.test(it.name)||BOOK_OTYPE.test(it.otype||'')||tg.fee==='yes'))return'입장권';
   return null;
+}
+function bookChecked(it){if(!it.id)return!!needsBooking(it);const b=(S.trip.bookings||[]).find(x=>x.itemId===it.id);return b?b.status!=='skip':!!needsBooking(it)}
+function bookHint(it){
+  if(it.book===true)return'직접 체크한 장소예요';
+  if(it.book===false)return'체크리스트에서 뺀 장소예요';
+  const r=autoBooking(it);return r?`자동으로 판단: ${r}`:'예약이 필요하면 체크하세요';
+}
+/* 장소 편집의 체크박스 결과를 반영 */
+function applyBookToggle(it,on){
+  const auto=!!autoBooking(it),b=it.id?(S.trip.bookings||[]).find(x=>x.itemId===it.id):null;
+  if(on===auto)delete it.book;else it.book=on;
+  if(b){
+    if(on&&b.status==='skip')b.status='todo';
+    if(!on&&b.status==='todo'&&(b.date||b.number||b.memo))b.status='skip'; // 적어 둔 내용은 남기고 '필요 없음'으로
+  }
 }
 function syncBookings(t){
   if(!Array.isArray(t.bookings))t.bookings=[];
@@ -1104,6 +1145,7 @@ function showInfo(it,di){
     [['🗺️ 지도에서 보기','btn gray',c=>{c();if(innerWidth<768)$('#mapWrap').classList.add('expanded');focusItem(it.id)}],
      ['✏️ 편집','btn ghost',c=>{c();placeForm(it,di)}]]);
   loadInfo(it).then(info=>{
+    if(syncBookings(t)){save(t);const nb=bookingOfItem(it);renderTrip(false);if(nb)toast(`🎫 '${it.name}' 입장료 정보가 있어 예약 체크리스트에 올렸어요`,2600)}
     const box=$('#infoLoading');if(!box)return; // 창이 이미 닫힘
     const tg=(info.osm&&info.osm.tags)||{};
     const ws=Array.isArray(info.wiki)?info.wiki:(info.wiki?[info.wiki]:[]),w=ws[0];
@@ -1151,24 +1193,75 @@ function placeForm(it,di,isNew){
       <div class="field"><label>일자</label><select id="pDay">${t.days.map((d,i)=>`<option value="${i}" ${i===di?'selected':''}>Day ${i+1} · ${dayLabel(addDays(t.start,i))}</option>`).join('')}</select></div>
     </div>
     <div class="field"><label>메모</label><textarea id="pMemo" rows="3" placeholder="예약 번호, 추천 메뉴 등">${esc(it.memo)}</textarea></div>
+    <label class="bk-toggle"><input type="checkbox" id="pBook" ${bookChecked(it)?'checked':''}><span>🎫 예약 체크리스트에 올리기<small id="pBookHint">${esc(bookHint(it))}</small></span></label>
     ${it.addr?`<div class="hint" style="padding-top:0">📍 ${esc(it.addr)}</div>`:''}
     <div class="ext-links">
       <a href="https://www.google.com/maps/search/?api=1&query=${it.gid?encodeURIComponent(it.name)+'&query_place_id='+it.gid:it.lat+','+it.lng}" target="_blank" rel="noopener">구글 지도에서 보기</a>
       <a href="https://www.google.com/maps/dir/?api=1&destination=${it.lat},${it.lng}" target="_blank" rel="noopener">길찾기</a>
     </div>`,
   [
-    ...(isNew?[]:[['삭제','btn danger',c=>{if(!confirm('이 장소를 삭제할까요?'))return;const arr=t.days[di].items;arr.splice(arr.indexOf(it),1);save();c();renderTrip(false)}]]),
+    ...(isNew?[]:[['삭제','btn danger',c=>{if(!confirm('이 장소를 삭제할까요?'))return;const arr=t.days[di].items;arr.splice(arr.indexOf(it),1);save();c();renderTrip(false)}],
+      ['📋 복사','btn gray',c=>{c();copySheet([it],di)}]]),
     [isNew?'추가':'저장','btn',c=>{
       const nd=+$('#pDay').value;
       Object.assign(it,{name:$('#pName').value.trim()||'이름 없는 장소',time:$('#pTime').value,memo:$('#pMemo').value.trim(),cat});
+      applyBookToggle(it,$('#pBook').checked);
       if(isNew){it.id=uid();t.days[nd].items.push(it);S.focus=it.id}
       else if(nd!==di){const a=t.days[di].items;a.splice(a.indexOf(it),1);t.days[nd].items.push(it);toast(`Day ${nd+1}로 옮겼어요`)}
       if(isNew&&nd!==S.day)S.day=nd;
+      const had=!isNew&&!!bookingOfItem(it);
       save();c();renderTrip(isNew);
+      if(!had&&bookingOfItem(it))setTimeout(()=>toast(`🎫 '${it.name}' 예약 체크리스트에 추가됐어요`,2500),isNew?2100:0);
     }]
   ]);
+  // 이름·분류·메모를 바꾸면 '예약 체크리스트' 체크도 자동으로 다시 판단 (직접 체크/해제하면 그 선택을 따름)
+  let bkTouched=false;
+  const reBook=()=>{if(bkTouched)return;const tmp={...it,name:$('#pName').value,memo:$('#pMemo').value,cat};delete tmp.book;
+    const r=autoBooking(tmp);$('#pBook').checked=!!r;$('#pBookHint').textContent=bookHint(tmp)};
+  $('#pBook').onchange=()=>{bkTouched=true;$('#pBookHint').textContent=$('#pBook').checked?'직접 체크했어요':'체크리스트에서 빼요'};
+  $('#pName').oninput=reBook;$('#pMemo').oninput=reBook;
   $('#pCats').onclick=e=>{const b=e.target.closest('[data-c]');if(!b)return;cat=b.dataset.c;
-    document.querySelectorAll('#pCats button').forEach(x=>x.classList.toggle('on',x===b))};
+    document.querySelectorAll('#pCats button').forEach(x=>x.classList.toggle('on',x===b));reBook()};
+}
+
+/* ================== 장소 복사 · 붙여넣기 ==================
+   장소(또는 하루 일정 전체)를 복사해서 다른 날에 바로 붙이거나, 복사해 두었다가 원하는 날을 열고 붙여넣기.
+   복사한 내용은 이 기기에 저장되어 다른 여행에도 붙일 수 있음. 붙인 장소는 새 항목이라 예약 체크리스트도 따로 생김 */
+function cloneItem(it){
+  const c=JSON.parse(JSON.stringify(it));c.id=uid();return c;
+}
+function setClip(items){
+  S.clip=items.map(x=>{const c=JSON.parse(JSON.stringify(x));delete c.id;return c});
+  try{localStorage.setItem(CLKEY,JSON.stringify(S.clip))}catch(e){}
+}
+function addCopies(items,days){
+  const t=S.trip,before=new Set((t.bookings||[]).map(b=>b.itemId));let n=0;
+  days.forEach(d=>items.forEach(x=>{t.days[d].items.push(cloneItem(x));n++}));
+  syncBookings(t);
+  const bk=(t.bookings||[]).filter(b=>b.itemId&&!before.has(b.itemId)&&b.status!=='skip').length;
+  save();renderTrip(false);
+  return{n,bk};
+}
+function pasteClip(di){
+  if(!S.clip||!S.clip.length)return toast('복사한 장소가 없어요');
+  const r=addCopies(S.clip,[di]);
+  toast(`Day ${di+1}에 ${r.n}곳을 붙였어요${r.bk?` · 🎫 예약 ${r.bk}건 추가`:''}`,2600);
+}
+function copySheet(items,di){
+  const t=S.trip;if(!items.length)return;let sel=new Set();
+  const title=items.length===1?`'${items[0].name}' 복사`:`Day ${di+1} 일정 ${items.length}곳 복사`;
+  const close=modal(title,`
+    <div class="field"><label>붙여 넣을 날 (여러 날 선택 가능)</label>
+      <div class="cats" id="cpDays">${t.days.map((d,i)=>`<button type="button" data-d="${i}">Day ${i+1} · ${dayLabel(addDays(t.start,i))}${i===di?' (지금)':''}</button>`).join('')}</div></div>
+    <div class="hint" style="padding-top:0">시간·메모·분류까지 그대로 복사돼요. 예약이 필요한 곳이면 붙인 날의 예약 항목도 자동으로 체크리스트에 올라가요.<br>나중에 붙이려면 <b>📋 복사만 해두기</b>를 누르고, 원하는 날(다른 여행도 가능)을 열어 <b>붙여넣기</b>를 누르세요.</div>`,
+  [['📋 복사만 해두기','btn gray',c=>{setClip(items);c();renderList();toast(`${items.length}곳을 복사했어요 · 붙일 날을 열어 '붙여넣기'를 누르세요`,2800)}],
+   ['선택한 날에 붙여넣기','btn',c=>{
+     if(!sel.size)return toast('붙여 넣을 날을 고르세요');
+     const days=[...sel].sort((a,b)=>a-b),r=addCopies(items,days);c();
+     toast(`${days.map(d=>'Day '+(d+1)).join(', ')}에 ${r.n}곳을 붙였어요${r.bk?` · 🎫 예약 ${r.bk}건 추가`:''}`,2800);
+   }]]);
+  $('#cpDays').onclick=e=>{const b=e.target.closest('[data-d]');if(!b)return;const d=+b.dataset.d;
+    sel.has(d)?sel.delete(d):sel.add(d);b.classList.toggle('on',sel.has(d))};
 }
 
 /* ================== 모달 유틸 ================== */
